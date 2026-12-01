@@ -1,7 +1,7 @@
 {
   "name": "privacy-shield-anonymizer",
   "private": true,
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Reversible Text Anonymizer for External AI",
   "main": "main.js",
   "scripts": {
@@ -19,6 +19,7 @@
     },
     "files": [
       "dist/**/*",
+      "assets/**/*",
       "main.js",
       "preload.js",
       "package.json"
@@ -50,6 +51,7 @@
       "shortcutName": "PrivacyShield AI"
     },
     "win": {
+      "icon": "assets/icon.ico",
       "target": [
         "nsis"
       ]

@@ -27,7 +27,8 @@ import {
   Download,
   Languages,
   CheckCircle,
-  Loader2
+  Loader2,
+  Keyboard
 } from 'lucide-react';
 import { translations } from './i18n';
 
@@ -52,6 +53,15 @@ export default function App() {
   const [apiPort, setApiPort] = useState(8765);
   const apiBase = `http://127.0.0.1:${apiPort}`;
 
+  // OS System Tray & Global Shortcut Settings
+  const [osSettings, setOsSettings] = useState({
+    anonymizeShortcut: 'Alt+Shift+A',
+    deanonymizeShortcut: 'Alt+Shift+R',
+    autoPaste: true,
+    minimizeToTray: true
+  });
+  const skipNextVaultSyncRef = useRef(false);
+
   useEffect(() => {
     if (window.electronAPI?.getApiPort) {
       window.electronAPI.getApiPort().then((port) => {
@@ -63,7 +73,40 @@ export default function App() {
         if (port) setApiPort(port);
       });
     }
+    if (window.electronAPI?.getOsSettings) {
+      window.electronAPI.getOsSettings().then((cfg) => {
+        if (cfg) {
+          setOsSettings((prev) => ({ ...prev, ...cfg }));
+          if (cfg.nlpLang) setNlpLang(cfg.nlpLang);
+          if (Array.isArray(cfg.activeCategories)) setActiveCategories(cfg.activeCategories);
+        }
+      });
+    }
+    if (window.electronAPI?.getVault) {
+      window.electronAPI.getVault().then((vault) => {
+        if (Array.isArray(vault) && vault.length > 0) {
+          skipNextVaultSyncRef.current = true;
+          setEntities(vault);
+        }
+      });
+    }
+    if (window.electronAPI?.onVaultSynced) {
+      window.electronAPI.onVaultSynced((vault) => {
+        if (Array.isArray(vault)) {
+          skipNextVaultSyncRef.current = true;
+          setEntities(vault);
+        }
+      });
+    }
   }, []);
+
+  const updateOsSetting = async (patch) => {
+    const next = { ...osSettings, ...patch };
+    setOsSettings(next);
+    if (window.electronAPI?.saveOsSettings) {
+      await window.electronAPI.saveOsSettings(next);
+    }
+  };
 
   // Internationalization & NLP language
   const [guiLang, setGuiLang] = useState('fr');
@@ -126,6 +169,24 @@ export default function App() {
 
   // Session entity mappings: array of { id, text, entity_type, placeholder, active }
   const [entities, setEntities] = useState([]);
+
+  // Keep Electron main process vault synced whenever React entities change
+  useEffect(() => {
+    if (skipNextVaultSyncRef.current) {
+      skipNextVaultSyncRef.current = false;
+      return;
+    }
+    if (window.electronAPI?.syncVault) {
+      window.electronAPI.syncVault(entities);
+    }
+  }, [entities]);
+
+  // Keep OS background shortcut settings aligned with current NLP language & categories
+  useEffect(() => {
+    if (window.electronAPI?.saveOsSettings) {
+      window.electronAPI.saveOsSettings({ nlpLang, activeCategories });
+    }
+  }, [nlpLang, activeCategories]);
   
   // Hovered entity text for Highlight Sync in input textarea
   const [hoveredEntityText, setHoveredEntityText] = useState(null);
@@ -871,7 +932,7 @@ export default function App() {
       {/* Settings Modal */}
       {isSettingsOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md shadow-2xl p-6 space-y-6">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto shadow-2xl p-6 space-y-6">
             <div className="flex items-center justify-between pb-3 border-b border-slate-800">
               <div className="flex items-center gap-2">
                 <Settings className="w-5 h-5 text-cyan-400" />
@@ -1029,6 +1090,67 @@ export default function App() {
               </div>
             </div>
 
+            {/* OS Global Shortcuts & System Tray (v2.1) */}
+            {window.electronAPI?.isElectron && (
+              <div className="space-y-3 pt-2 border-t border-slate-800">
+                <div className="flex items-center gap-2">
+                  <Keyboard className="w-4 h-4 text-cyan-400" />
+                  <div>
+                    <p className="text-xs font-semibold text-slate-200">{t.osIntegrationTitle}</p>
+                    <p className="text-[11px] text-slate-500">{t.osIntegrationSubtitle}</p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 space-y-1">
+                    <label className="text-[11px] text-slate-400 block">{t.shortcutAnonLabel}</label>
+                    <select
+                      value={osSettings.anonymizeShortcut}
+                      onChange={(e) => updateOsSetting({ anonymizeShortcut: e.target.value })}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs font-mono text-cyan-300 focus:outline-none focus:border-cyan-500">
+                      <option value="Alt+Shift+A">Alt + Shift + A</option>
+                      <option value="CommandOrControl+Shift+A">Ctrl + Shift + A</option>
+                      <option value="CommandOrControl+Alt+A">Ctrl + Alt + A</option>
+                      <option value="">Disabled</option>
+                    </select>
+                  </div>
+
+                  <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 space-y-1">
+                    <label className="text-[11px] text-slate-400 block">{t.shortcutDeanonLabel}</label>
+                    <select
+                      value={osSettings.deanonymizeShortcut}
+                      onChange={(e) => updateOsSetting({ deanonymizeShortcut: e.target.value })}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs font-mono text-emerald-300 focus:outline-none focus:border-emerald-500">
+                      <option value="Alt+Shift+R">Alt + Shift + R</option>
+                      <option value="CommandOrControl+Shift+R">Ctrl + Shift + R</option>
+                      <option value="CommandOrControl+Alt+R">Ctrl + Alt + R</option>
+                      <option value="">Disabled</option>
+                    </select>
+                  </div>
+                </div>
+
+                <label className="flex items-center justify-between p-2.5 rounded-xl bg-slate-950 border border-slate-800 hover:border-slate-700 transition cursor-pointer">
+                  <span className="text-xs font-medium text-slate-200">{t.autoPasteLabel}</span>
+                  <input
+                    type="checkbox"
+                    checked={!!osSettings.autoPaste}
+                    onChange={(e) => updateOsSetting({ autoPaste: e.target.checked })}
+                    className="rounded border-slate-700 bg-slate-900 text-cyan-500 focus:ring-0 cursor-pointer"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between p-2.5 rounded-xl bg-slate-950 border border-slate-800 hover:border-slate-700 transition cursor-pointer">
+                  <span className="text-xs font-medium text-slate-200">{t.minimizeToTrayLabel}</span>
+                  <input
+                    type="checkbox"
+                    checked={!!osSettings.minimizeToTray}
+                    onChange={(e) => updateOsSetting({ minimizeToTray: e.target.checked })}
+                    className="rounded border-slate-700 bg-slate-900 text-cyan-500 focus:ring-0 cursor-pointer"
+                  />
+                </label>
+              </div>
+            )}
+
             <button
               onClick={() => setIsSettingsOpen(false)}
               className="w-full py-2.5 bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white rounded-xl text-xs font-semibold transition cursor-pointer">
@@ -1077,6 +1199,11 @@ export default function App() {
           <span>{statusMessage || t.statusReady}</span>
         </div>
         <div className="flex items-center gap-4 text-slate-500 font-mono text-[11px]">
+          {window.electronAPI?.isElectron && (
+            <span className="text-slate-400">
+              OS: {osSettings.anonymizeShortcut || '—'} / {osSettings.deanonymizeShortcut || '—'}
+            </span>
+          )}
           <span>Port: {apiPort}</span>
           <span>NLP: {nlpLang.toUpperCase()}</span>
           <span>GUI: {guiLang.toUpperCase()}</span>

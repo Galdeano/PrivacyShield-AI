@@ -1,4 +1,14 @@
-const { app, BrowserWindow, ipcMain } = require('electron');
+const {
+  app,
+  BrowserWindow,
+  ipcMain,
+  Tray,
+  Menu,
+  globalShortcut,
+  clipboard,
+  Notification,
+  nativeImage
+} = require('electron');
 const path = require('path');
 const fs = require('fs');
 const net = require('net');
@@ -6,10 +16,72 @@ const { spawn, execSync } = require('child_process');
 const http = require('http');
 
 let mainWindow = null;
+let tray = null;
 let pythonProcess = null;
 let assignedPort = 8765;
+let isQuitting = false;
+let isProcessingShortcut = false;
+
+// Shared session vault synced between main process (OS shortcuts) and React UI
+let sharedEntities = [];
+
+const DEFAULT_OS_SETTINGS = {
+  anonymizeShortcut: 'Alt+Shift+A',
+  deanonymizeShortcut: 'Alt+Shift+R',
+  autoPaste: true,
+  minimizeToTray: true,
+  nlpLang: 'fr',
+  activeCategories: ['identity', 'organization', 'address', 'contact', 'finance']
+};
+
+let osSettings = { ...DEFAULT_OS_SETTINGS };
+
+function getSettingsPath() {
+  return path.join(app.getPath('userData'), 'os_settings.json');
+}
+
+function loadOsSettings() {
+  try {
+    const p = getSettingsPath();
+    if (fs.existsSync(p)) {
+      const raw = JSON.parse(fs.readFileSync(p, 'utf8'));
+      osSettings = { ...DEFAULT_OS_SETTINGS, ...raw };
+    }
+  } catch (e) {}
+}
+
+function saveOsSettings(next) {
+  osSettings = { ...osSettings, ...next };
+  try {
+    fs.writeFileSync(getSettingsPath(), JSON.stringify(osSettings, null, 2), 'utf8');
+  } catch (e) {}
+}
+
+// Single-instance lock so Tray app never spawns duplicate windows/backends
+const gotTheLock = app.requestSingleInstanceLock();
+if (!gotTheLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    showMainWindow();
+  });
+}
 
 ipcMain.handle('get-api-port', () => assignedPort);
+ipcMain.handle('get-os-settings', () => osSettings);
+ipcMain.handle('save-os-settings', (_event, nextSettings) => {
+  saveOsSettings(nextSettings);
+  registerGlobalShortcuts();
+  rebuildTrayMenu();
+  return osSettings;
+});
+ipcMain.handle('get-vault', () => sharedEntities);
+
+ipcMain.on('sync-vault', (_event, entities) => {
+  if (Array.isArray(entities)) {
+    sharedEntities = entities;
+  }
+});
 
 function tryKillStaleProcessOnPort(port) {
   if (process.platform !== 'win32') return;
@@ -127,6 +199,298 @@ async function startPythonBackend() {
   });
 }
 
+function getIconPath() {
+  return path.join(__dirname, 'assets', 'icon.png');
+}
+
+function showMainWindow() {
+  if (!mainWindow) {
+    createWindow();
+    return;
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+function showToast(title, body) {
+  try {
+    if (Notification.isSupported()) {
+      new Notification({ title, body, icon: getIconPath(), silent: true }).show();
+    }
+  } catch (e) {}
+}
+
+function httpJsonRequest(method, endpoint, body = null) {
+  return new Promise((resolve, reject) => {
+    const payload = body !== null ? JSON.stringify(body) : null;
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port: assignedPort,
+        path: endpoint,
+        method,
+        headers: payload
+          ? {
+              'Content-Type': 'application/json',
+              'Content-Length': Buffer.byteLength(payload)
+            }
+          : {}
+      },
+      (res) => {
+        let data = '';
+        res.on('data', (chunk) => (data += chunk));
+        res.on('end', () => {
+          try {
+            const parsed = data ? JSON.parse(data) : {};
+            if (res.statusCode >= 200 && res.statusCode < 300) {
+              resolve(parsed);
+            } else {
+              reject(new Error(parsed.detail || `HTTP ${res.statusCode}`));
+            }
+          } catch (err) {
+            reject(err);
+          }
+        });
+      }
+    );
+    req.on('error', reject);
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+function mergeEntitiesIntoVault(detectedList) {
+  if (!Array.isArray(detectedList) || detectedList.length === 0) return 0;
+
+  const existingByText = new Map(
+    sharedEntities.map((e) => [e.text.trim().toLowerCase(), e])
+  );
+  const usedPlaceholders = new Set(sharedEntities.map((e) => e.placeholder));
+  let addedCount = 0;
+
+  for (const item of detectedList) {
+    const cleanText = (item.text || '').trim();
+    if (!cleanText) continue;
+    const key = cleanText.toLowerCase();
+    if (existingByText.has(key)) continue;
+
+    // Derive base prefix from item.placeholder like "[PERSON_1]" -> "PERSON"
+    const match = String(item.placeholder || '').match(/^\[([A-Z_]+)_\d+\]$/);
+    const prefix = match ? match[1] : (item.entity_type || 'ENTITY').toUpperCase();
+    let idx = 1;
+    let candidate = `[${prefix}_${idx}]`;
+    while (usedPlaceholders.has(candidate)) {
+      idx++;
+      candidate = `[${prefix}_${idx}]`;
+    }
+    usedPlaceholders.add(candidate);
+
+    const newEnt = {
+      id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      text: cleanText,
+      entity_type: item.entity_type || prefix,
+      placeholder: candidate,
+      active: true
+    };
+    sharedEntities.push(newEnt);
+    existingByText.set(key, newEnt);
+    addedCount++;
+  }
+
+  if (addedCount > 0 && mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('vault-synced', sharedEntities);
+  }
+  return addedCount;
+}
+
+function getActiveVaultMappings() {
+  const map = {};
+  for (const e of sharedEntities) {
+    if (e.active && e.text && e.text.trim()) {
+      map[e.text.trim()] = e.placeholder.trim();
+    }
+  }
+  return map;
+}
+
+async function handleGlobalAnonymize() {
+  if (isProcessingShortcut) return;
+  isProcessingShortcut = true;
+  try {
+    const health = await httpJsonRequest('GET', '/health').catch(() => null);
+    if (!health || !health.ready) {
+      showToast('PrivacyShield AI', 'Moteur IA local en cours d\'initialisation, réessayez dans quelques secondes.');
+      return;
+    }
+
+    await httpJsonRequest('POST', '/os/copy', {}).catch(() => {});
+    await sleep(160);
+
+    const text = clipboard.readText();
+    if (!text || !text.trim()) {
+      showToast('PrivacyShield AI', 'Sélectionnez ou copiez du texte avant d\'anonymiser.');
+      return;
+    }
+
+    const analyzed = await httpJsonRequest('POST', '/analyze', {
+      text,
+      language: osSettings.nlpLang || 'fr',
+      categories: osSettings.activeCategories || ['identity', 'organization', 'address', 'contact', 'finance']
+    });
+
+    const detected = analyzed.entities || [];
+    mergeEntitiesIntoVault(detected);
+
+    const mappings = getActiveVaultMappings();
+    if (Object.keys(mappings).length === 0) {
+      showToast('PrivacyShield AI', 'Aucune entité sensible détectée dans la sélection.');
+      return;
+    }
+
+    const anonRes = await httpJsonRequest('POST', '/anonymize', { text, mappings });
+    const anonymizedText = anonRes.anonymized_text;
+    if (!anonymizedText) return;
+
+    clipboard.writeText(anonymizedText);
+
+    if (osSettings.autoPaste) {
+      await sleep(60);
+      await httpJsonRequest('POST', '/os/paste', {}).catch(() => {});
+      showToast('🔒 Anonymisé & Collé', `${detected.length} entité(s) protégée(s).`);
+    } else {
+      showToast('🔒 Anonymisé dans le presse-papiers', `${detected.length} entité(s) protégée(s).`);
+    }
+  } catch (err) {
+    console.error('Global anonymize error:', err);
+    showToast('PrivacyShield AI — Erreur', err.message || 'Erreur lors de l\'anonymisation.');
+  } finally {
+    isProcessingShortcut = false;
+  }
+}
+
+async function handleGlobalDeanonymize() {
+  if (isProcessingShortcut) return;
+  isProcessingShortcut = true;
+  try {
+    const health = await httpJsonRequest('GET', '/health').catch(() => null);
+    if (!health || !health.ready) {
+      showToast('PrivacyShield AI', 'Moteur IA local en cours d\'initialisation...');
+      return;
+    }
+
+    const mappings = getActiveVaultMappings();
+    if (Object.keys(mappings).length === 0) {
+      showToast('PrivacyShield AI', 'Coffre-fort vide : aucune entité active à restaurer.');
+      return;
+    }
+
+    await httpJsonRequest('POST', '/os/copy', {}).catch(() => {});
+    await sleep(160);
+
+    const text = clipboard.readText();
+    if (!text || !text.trim()) {
+      showToast('PrivacyShield AI', 'Sélectionnez ou copiez la réponse IA avant de restaurer.');
+      return;
+    }
+
+    const res = await httpJsonRequest('POST', '/deanonymize', { text, mappings });
+    const restoredText = res.restored_text;
+    const count = (res.restored_items || []).length;
+
+    if (restoredText === undefined) return;
+    clipboard.writeText(restoredText);
+
+    if (osSettings.autoPaste) {
+      await sleep(60);
+      await httpJsonRequest('POST', '/os/paste', {}).catch(() => {});
+      showToast('🔓 Restauré & Collé', `${count} valeur(s) d'origine rétablie(s).`);
+    } else {
+      showToast('🔓 Restauré dans le presse-papiers', `${count} valeur(s) d'origine rétablie(s).`);
+    }
+  } catch (err) {
+    console.error('Global deanonymize error:', err);
+    showToast('PrivacyShield AI — Erreur', err.message || 'Erreur lors de la restauration.');
+  } finally {
+    isProcessingShortcut = false;
+  }
+}
+
+function rebuildTrayMenu() {
+  if (!tray) return;
+  const contextMenu = Menu.buildFromTemplate([
+    {
+      label: 'Ouvrir PrivacyShield AI',
+      click: () => showMainWindow()
+    },
+    { type: 'separator' },
+    {
+      label: `🔒 Anonymiser (${osSettings.anonymizeShortcut || 'Désactivé'})`,
+      click: () => handleGlobalAnonymize()
+    },
+    {
+      label: `🔓 Restaurer (${osSettings.deanonymizeShortcut || 'Désactivé'})`,
+      click: () => handleGlobalDeanonymize()
+    },
+    { type: 'separator' },
+    {
+      label: '🗑️ Nouvelle session (Vider le coffre)',
+      click: () => {
+        sharedEntities = [];
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('vault-synced', []);
+        }
+        showToast('PrivacyShield AI', 'Coffre-fort vidé.');
+      }
+    },
+    { type: 'separator' },
+    {
+      label: 'Quitter PrivacyShield AI',
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      }
+    }
+  ]);
+  tray.setContextMenu(contextMenu);
+}
+
+function createTray() {
+  if (tray) return;
+  const icon = nativeImage.createFromPath(getIconPath());
+  tray = new Tray(icon.resize({ width: 16, height: 16 }));
+  tray.setToolTip('PrivacyShield AI — Anonymiseur Local');
+  tray.on('click', () => showMainWindow());
+  tray.on('double-click', () => showMainWindow());
+  rebuildTrayMenu();
+}
+
+function registerGlobalShortcuts() {
+  globalShortcut.unregisterAll();
+  if (osSettings.anonymizeShortcut) {
+    try {
+      globalShortcut.register(osSettings.anonymizeShortcut, () => {
+        handleGlobalAnonymize();
+      });
+    } catch (e) {
+      console.error('Failed to register anonymize shortcut:', e);
+    }
+  }
+  if (osSettings.deanonymizeShortcut) {
+    try {
+      globalShortcut.register(osSettings.deanonymizeShortcut, () => {
+        handleGlobalDeanonymize();
+      });
+    } catch (e) {
+      console.error('Failed to register deanonymize shortcut:', e);
+    }
+  }
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1200,
@@ -135,6 +499,7 @@ function createWindow() {
     minHeight: 650,
     title: 'PrivacyShield AI — Reversible Text Anonymizer',
     backgroundColor: '#020617',
+    icon: getIconPath(),
     show: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -149,23 +514,32 @@ function createWindow() {
   mainWindow.once('ready-to-show', () => {
     mainWindow.show();
   });
+
+  mainWindow.on('close', (event) => {
+    if (!isQuitting && osSettings.minimizeToTray) {
+      event.preventDefault();
+      mainWindow.hide();
+    }
+  });
 }
 
 app.whenReady().then(() => {
-  // 1. Ouvrir immédiatement la fenêtre de l'application
+  if (process.platform === 'win32') {
+    app.setAppUserModelId('com.privacyshield.anonymizer');
+  }
+  loadOsSettings();
   createWindow();
-
-  // 2. Lancer le moteur Python en arrière-plan avec port dynamique
+  createTray();
+  registerGlobalShortcuts();
   startPythonBackend();
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow();
-    }
+    showMainWindow();
   });
 });
 
 function cleanup() {
+  globalShortcut.unregisterAll();
   if (pythonProcess && pythonProcess.pid) {
     try {
       if (process.platform === 'win32') {
@@ -177,10 +551,16 @@ function cleanup() {
   }
 }
 
+app.on('before-quit', () => {
+  isQuitting = true;
+});
+
 app.on('window-all-closed', () => {
-  cleanup();
-  if (process.platform !== 'darwin') {
-    app.quit();
+  if (!osSettings.minimizeToTray || isQuitting) {
+    cleanup();
+    if (process.platform !== 'darwin') {
+      app.quit();
+    }
   }
 });
 

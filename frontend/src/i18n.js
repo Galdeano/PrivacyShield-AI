@@ -50,6 +50,12 @@ export const translations = {
     modelInstallSuccess: "Modèle installé avec succès !",
     modelInstallError: "Erreur lors de l'installation.",
     autoDetectLang: "Auto-détection",
+    osIntegrationTitle: "Raccourcis Globaux & Barre des tâches (OS)",
+    osIntegrationSubtitle: "Utilisez PrivacyShield directement dans Claude, ChatGPT, Gemini, Word, Outlook...",
+    shortcutAnonLabel: "Raccourci Anonymiser",
+    shortcutDeanonLabel: "Raccourci Restaurer",
+    autoPasteLabel: "Coller automatiquement après traitement (Ctrl+V)",
+    minimizeToTrayLabel: "Réduire dans la barre des tâches à la fermeture",
   },
   en: {
     appTitle: "PrivacyShield AI",
@@ -102,5 +108,11 @@ export const translations = {
     modelInstallSuccess: "Model installed successfully!",
     modelInstallError: "Failed to install model.",
     autoDetectLang: "Auto-detect",
+    osIntegrationTitle: "OS Global Shortcuts & System Tray",
+    osIntegrationSubtitle: "Use PrivacyShield directly inside Claude, ChatGPT, Gemini, Word, Outlook...",
+    shortcutAnonLabel: "Anonymize Shortcut",
+    shortcutDeanonLabel: "Restore Shortcut",
+    autoPasteLabel: "Auto-paste after processing (Ctrl+V)",
+    minimizeToTrayLabel: "Minimize to System Tray when closing window",
   }
 };

@@ -144,6 +144,58 @@ def deanonymize_endpoint(payload: DeanonymizePayload):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+def _send_windows_ctrl_shortcut(vk_key: int) -> bool:
+    """Wait for user's Alt/Shift keys to release and send Ctrl+<key> via Windows user32."""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    import time
+
+    user32 = ctypes.windll.user32
+    VK_SHIFT = 0x10
+    VK_CONTROL = 0x11
+    VK_MENU = 0x12
+    KEYEVENTF_KEYUP = 0x0002
+
+    # Wait up to 450ms for Alt / Shift from global shortcut to be released
+    deadline = time.time() + 0.45
+    while time.time() < deadline:
+        alt_down = user32.GetAsyncKeyState(VK_MENU) & 0x8000
+        shift_down = user32.GetAsyncKeyState(VK_SHIFT) & 0x8000
+        if not alt_down and not shift_down:
+            break
+        time.sleep(0.02)
+
+    # Ensure Alt/Shift are logically released before sending Ctrl+<key>
+    for vk_mod in (0xA4, 0xA5, 0xA0, 0xA1):  # LMENU, RMENU, LSHIFT, RSHIFT
+        if user32.GetAsyncKeyState(vk_mod) & 0x8000:
+            user32.keybd_event(vk_mod, 0, KEYEVENTF_KEYUP, 0)
+
+    user32.keybd_event(VK_CONTROL, 0, 0, 0)
+    time.sleep(0.015)
+    user32.keybd_event(vk_key, 0, 0, 0)
+    time.sleep(0.015)
+    user32.keybd_event(vk_key, 0, KEYEVENTF_KEYUP, 0)
+    time.sleep(0.015)
+    user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
+    return True
+
+@app.post("/os/copy")
+def os_copy_endpoint():
+    try:
+        ok = _send_windows_ctrl_shortcut(0x43)  # 'C'
+        return {"ok": ok}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/os/paste")
+def os_paste_endpoint():
+    try:
+        ok = _send_windows_ctrl_shortcut(0x56)  # 'V'
+        return {"ok": ok}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
 if __name__ == "__main__":
     import uvicorn
     import argparse
