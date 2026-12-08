@@ -145,40 +145,87 @@ def deanonymize_endpoint(payload: DeanonymizePayload):
         raise HTTPException(status_code=500, detail=str(e))
 
 def _send_windows_ctrl_shortcut(vk_key: int) -> bool:
-    """Wait for user's Alt/Shift keys to release and send Ctrl+<key> via Windows user32."""
+    """Wait for user's modifier keys to release and send Ctrl+<key> via Windows SendInput."""
     if sys.platform != "win32":
         return False
     import ctypes
+    from ctypes import wintypes
     import time
 
     user32 = ctypes.windll.user32
     VK_SHIFT = 0x10
     VK_CONTROL = 0x11
     VK_MENU = 0x12
+    INPUT_KEYBOARD = 1
     KEYEVENTF_KEYUP = 0x0002
 
-    # Wait up to 450ms for Alt / Shift from global shortcut to be released
-    deadline = time.time() + 0.45
+    # Wait up to 500ms for user's physical Ctrl / Alt / Shift from global shortcut to release
+    deadline = time.time() + 0.50
     while time.time() < deadline:
+        ctrl_down = user32.GetAsyncKeyState(VK_CONTROL) & 0x8000
         alt_down = user32.GetAsyncKeyState(VK_MENU) & 0x8000
         shift_down = user32.GetAsyncKeyState(VK_SHIFT) & 0x8000
-        if not alt_down and not shift_down:
+        if not ctrl_down and not alt_down and not shift_down:
             break
         time.sleep(0.02)
 
-    # Ensure Alt/Shift are logically released before sending Ctrl+<key>
+    class KEYBDINPUT(ctypes.Structure):
+        _fields_ = [
+            ("wVk", wintypes.WORD),
+            ("wScan", wintypes.WORD),
+            ("dwFlags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong)),
+        ]
+
+    class MOUSEINPUT(ctypes.Structure):
+        _fields_ = [
+            ("dx", wintypes.LONG),
+            ("dy", wintypes.LONG),
+            ("mouseData", wintypes.DWORD),
+            ("dwFlags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong)),
+        ]
+
+    class HARDWAREINPUT(ctypes.Structure):
+        _fields_ = [
+            ("uMsg", wintypes.DWORD),
+            ("wParamL", wintypes.WORD),
+            ("wParamH", wintypes.WORD),
+        ]
+
+    class INPUT_UNION(ctypes.Union):
+        _fields_ = [("ki", KEYBDINPUT), ("mi", MOUSEINPUT), ("hi", HARDWAREINPUT)]
+
+    class INPUT(ctypes.Structure):
+        _fields_ = [("type", wintypes.DWORD), ("union", INPUT_UNION)]
+
+    def make_key_input(vk: int, flags: int = 0) -> INPUT:
+        scan = user32.MapVirtualKeyW(vk, 0)
+        return INPUT(
+            type=INPUT_KEYBOARD,
+            union=INPUT_UNION(
+                ki=KEYBDINPUT(wVk=vk, wScan=scan, dwFlags=flags, time=0, dwExtraInfo=None)
+            ),
+        )
+
+    # Release any lingering Alt/Shift keys first, then send Ctrl down -> Key down -> Key up -> Ctrl up
+    inputs = []
     for vk_mod in (0xA4, 0xA5, 0xA0, 0xA1):  # LMENU, RMENU, LSHIFT, RSHIFT
         if user32.GetAsyncKeyState(vk_mod) & 0x8000:
-            user32.keybd_event(vk_mod, 0, KEYEVENTF_KEYUP, 0)
+            inputs.append(make_key_input(vk_mod, KEYEVENTF_KEYUP))
 
-    user32.keybd_event(VK_CONTROL, 0, 0, 0)
-    time.sleep(0.015)
-    user32.keybd_event(vk_key, 0, 0, 0)
-    time.sleep(0.015)
-    user32.keybd_event(vk_key, 0, KEYEVENTF_KEYUP, 0)
-    time.sleep(0.015)
-    user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
-    return True
+    inputs.extend([
+        make_key_input(VK_CONTROL, 0),
+        make_key_input(vk_key, 0),
+        make_key_input(vk_key, KEYEVENTF_KEYUP),
+        make_key_input(VK_CONTROL, KEYEVENTF_KEYUP),
+    ])
+
+    arr = (INPUT * len(inputs))(*inputs)
+    sent = user32.SendInput(len(inputs), arr, ctypes.sizeof(INPUT))
+    return sent > 0
 
 @app.post("/os/copy")
 def os_copy_endpoint():

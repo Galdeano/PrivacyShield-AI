@@ -9,6 +9,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   getOsSettings: () => ipcRenderer.invoke('get-os-settings'),
   saveOsSettings: (settings) => ipcRenderer.invoke('save-os-settings', settings),
+  getShortcutStatus: () => ipcRenderer.invoke('get-shortcut-status'),
+  onShortcutStatusChanged: (callback) => {
+    ipcRenderer.on('shortcut-status-changed', (_event, status) => callback(status));
+  },
   getVault: () => ipcRenderer.invoke('get-vault'),
   syncVault: (entities) => ipcRenderer.send('sync-vault', entities),
   onVaultSynced: (callback) => {

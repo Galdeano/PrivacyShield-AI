@@ -55,11 +55,12 @@ export default function App() {
 
   // OS System Tray & Global Shortcut Settings
   const [osSettings, setOsSettings] = useState({
-    anonymizeShortcut: 'Alt+Shift+A',
-    deanonymizeShortcut: 'Alt+Shift+R',
+    anonymizeShortcut: 'CommandOrControl+Shift+E',
+    deanonymizeShortcut: 'CommandOrControl+Shift+D',
     autoPaste: true,
     minimizeToTray: true
   });
+  const [shortcutStatus, setShortcutStatus] = useState({ anonRegistered: true, deanonRegistered: true });
   const skipNextVaultSyncRef = useRef(false);
 
   useEffect(() => {
@@ -80,6 +81,16 @@ export default function App() {
           if (cfg.nlpLang) setNlpLang(cfg.nlpLang);
           if (Array.isArray(cfg.activeCategories)) setActiveCategories(cfg.activeCategories);
         }
+      });
+    }
+    if (window.electronAPI?.getShortcutStatus) {
+      window.electronAPI.getShortcutStatus().then((st) => {
+        if (st) setShortcutStatus(st);
+      });
+    }
+    if (window.electronAPI?.onShortcutStatusChanged) {
+      window.electronAPI.onShortcutStatusChanged((st) => {
+        if (st) setShortcutStatus(st);
       });
     }
     if (window.electronAPI?.getVault) {
@@ -1103,27 +1114,43 @@ export default function App() {
 
                 <div className="grid grid-cols-2 gap-2.5">
                   <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 space-y-1">
-                    <label className="text-[11px] text-slate-400 block">{t.shortcutAnonLabel}</label>
+                    <div className="flex items-center justify-between">
+                      <label className="text-[11px] text-slate-400">{t.shortcutAnonLabel}</label>
+                      {osSettings.anonymizeShortcut && (
+                        <span className={`text-[10px] font-mono ${shortcutStatus.anonRegistered ? 'text-emerald-400' : 'text-rose-400'}`}>
+                          {shortcutStatus.anonRegistered ? '● OK' : '● Conflit'}
+                        </span>
+                      )}
+                    </div>
                     <select
                       value={osSettings.anonymizeShortcut}
                       onChange={(e) => updateOsSetting({ anonymizeShortcut: e.target.value })}
                       className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs font-mono text-cyan-300 focus:outline-none focus:border-cyan-500">
-                      <option value="Alt+Shift+A">Alt + Shift + A</option>
+                      <option value="CommandOrControl+Shift+E">Ctrl + Shift + E</option>
                       <option value="CommandOrControl+Shift+A">Ctrl + Shift + A</option>
                       <option value="CommandOrControl+Alt+A">Ctrl + Alt + A</option>
+                      <option value="Alt+Shift+A">Alt + Shift + A</option>
                       <option value="">Disabled</option>
                     </select>
                   </div>
 
                   <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 space-y-1">
-                    <label className="text-[11px] text-slate-400 block">{t.shortcutDeanonLabel}</label>
+                    <div className="flex items-center justify-between">
+                      <label className="text-[11px] text-slate-400">{t.shortcutDeanonLabel}</label>
+                      {osSettings.deanonymizeShortcut && (
+                        <span className={`text-[10px] font-mono ${shortcutStatus.deanonRegistered ? 'text-emerald-400' : 'text-rose-400'}`}>
+                          {shortcutStatus.deanonRegistered ? '● OK' : '● Conflit'}
+                        </span>
+                      )}
+                    </div>
                     <select
                       value={osSettings.deanonymizeShortcut}
                       onChange={(e) => updateOsSetting({ deanonymizeShortcut: e.target.value })}
                       className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs font-mono text-emerald-300 focus:outline-none focus:border-emerald-500">
-                      <option value="Alt+Shift+R">Alt + Shift + R</option>
+                      <option value="CommandOrControl+Shift+D">Ctrl + Shift + D</option>
                       <option value="CommandOrControl+Shift+R">Ctrl + Shift + R</option>
                       <option value="CommandOrControl+Alt+R">Ctrl + Alt + R</option>
+                      <option value="Alt+Shift+R">Alt + Shift + R</option>
                       <option value="">Disabled</option>
                     </select>
                   </div>
@@ -1201,7 +1228,7 @@ export default function App() {
         <div className="flex items-center gap-4 text-slate-500 font-mono text-[11px]">
           {window.electronAPI?.isElectron && (
             <span className="text-slate-400">
-              OS: {osSettings.anonymizeShortcut || '—'} / {osSettings.deanonymizeShortcut || '—'}
+              OS: {(osSettings.anonymizeShortcut || '—').replace('CommandOrControl', 'Ctrl')} / {(osSettings.deanonymizeShortcut || '—').replace('CommandOrControl', 'Ctrl')}
             </span>
           )}
           <span>Port: {apiPort}</span>

@@ -26,8 +26,8 @@ let isProcessingShortcut = false;
 let sharedEntities = [];
 
 const DEFAULT_OS_SETTINGS = {
-  anonymizeShortcut: 'Alt+Shift+A',
-  deanonymizeShortcut: 'Alt+Shift+R',
+  anonymizeShortcut: 'CommandOrControl+Shift+E',
+  deanonymizeShortcut: 'CommandOrControl+Shift+D',
   autoPaste: true,
   minimizeToTray: true,
   nlpLang: 'fr',
@@ -35,6 +35,15 @@ const DEFAULT_OS_SETTINGS = {
 };
 
 let osSettings = { ...DEFAULT_OS_SETTINGS };
+let shortcutStatus = { anonRegistered: false, deanonRegistered: false };
+
+function appendOsLog(line) {
+  try {
+    const logDir = app.getPath('userData');
+    if (!fs.existsSync(logDir)) fs.mkdirSync(logDir, { recursive: true });
+    fs.appendFileSync(path.join(logDir, 'backend_engine.log'), `[${new Date().toISOString()}] [OS] ${line}\n`);
+  } catch (e) {}
+}
 
 function getSettingsPath() {
   return path.join(app.getPath('userData'), 'os_settings.json');
@@ -69,6 +78,7 @@ if (!gotTheLock) {
 
 ipcMain.handle('get-api-port', () => assignedPort);
 ipcMain.handle('get-os-settings', () => osSettings);
+ipcMain.handle('get-shortcut-status', () => shortcutStatus);
 ipcMain.handle('save-os-settings', (_event, nextSettings) => {
   saveOsSettings(nextSettings);
   registerGlobalShortcuts();
@@ -471,23 +481,35 @@ function createTray() {
 
 function registerGlobalShortcuts() {
   globalShortcut.unregisterAll();
+  let anonOk = false;
+  let deanonOk = false;
+
   if (osSettings.anonymizeShortcut) {
     try {
-      globalShortcut.register(osSettings.anonymizeShortcut, () => {
+      anonOk = globalShortcut.register(osSettings.anonymizeShortcut, () => {
+        appendOsLog(`Shortcut triggered: ${osSettings.anonymizeShortcut}`);
         handleGlobalAnonymize();
       });
+      appendOsLog(`Register anonymize (${osSettings.anonymizeShortcut}): ${anonOk}`);
     } catch (e) {
-      console.error('Failed to register anonymize shortcut:', e);
+      appendOsLog(`Failed to register anonymize shortcut (${osSettings.anonymizeShortcut}): ${e.message}`);
     }
   }
   if (osSettings.deanonymizeShortcut) {
     try {
-      globalShortcut.register(osSettings.deanonymizeShortcut, () => {
+      deanonOk = globalShortcut.register(osSettings.deanonymizeShortcut, () => {
+        appendOsLog(`Shortcut triggered: ${osSettings.deanonymizeShortcut}`);
         handleGlobalDeanonymize();
       });
+      appendOsLog(`Register deanonymize (${osSettings.deanonymizeShortcut}): ${deanonOk}`);
     } catch (e) {
-      console.error('Failed to register deanonymize shortcut:', e);
+      appendOsLog(`Failed to register deanonymize shortcut (${osSettings.deanonymizeShortcut}): ${e.message}`);
     }
+  }
+
+  shortcutStatus = { anonRegistered: anonOk, deanonRegistered: deanonOk };
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('shortcut-status-changed', shortcutStatus);
   }
 }
 
